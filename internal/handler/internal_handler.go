@@ -51,19 +51,25 @@ func (h *AuthHandler) Validate(c *gin.Context) {
 
 	// Refresh idle window here too, so a user active only via the main
 	// backend's API (not calling this service directly) doesn't get
-	// silently timed out.
-	sess.IdleExpiresAt = now.Add(h.Cfg.SessionIdleTTL)
-	if sess.IdleExpiresAt.After(sess.ExpiresAt) {
-		sess.IdleExpiresAt = sess.ExpiresAt
-	}
-	sess.LastSeenAt = now
-	// Best-effort: this endpoint is on the hot path for every request
-	// the main backend forwards, so a transient write failure here
-	// shouldn't fail validation for an otherwise-valid session — it
-	// just means the idle window isn't extended for this particular
-	// call.
-	if err := h.DB.Save(&sess).Error; err != nil {
-		log.Printf("[auth] warning: failed to refresh session %d idle expiry during validate: %v", sess.ID, err)
+	// silently timed out. Only when the last refresh is a minute old (or
+	// half the idle window, if that's shorter): this runs for every API call
+	// the main backend checks, and writing each time made every call wait on
+	// a serialized database write. The idle window stays accurate to the
+	// minute, which is nothing against its 12 hours.
+	refreshEvery := min(time.Minute, h.Cfg.SessionIdleTTL/2)
+	if now.Sub(sess.LastSeenAt) >= refreshEvery {
+		idle := now.Add(h.Cfg.SessionIdleTTL)
+		if idle.After(sess.ExpiresAt) {
+			idle = sess.ExpiresAt
+		}
+		// Best-effort: a transient write failure here shouldn't fail
+		// validation for an otherwise-valid session — it just means the
+		// idle window isn't extended for this particular call.
+		err := h.DB.Model(&dto.Session{}).Where("id = ?", sess.ID).
+			Updates(map[string]any{"last_seen_at": now, "idle_expires_at": idle}).Error
+		if err != nil {
+			log.Printf("[auth] warning: failed to refresh session %d idle expiry during validate: %v", sess.ID, err)
+		}
 	}
 
 	c.JSON(http.StatusOK, gin.H{

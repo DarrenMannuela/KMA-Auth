@@ -105,15 +105,18 @@ and copies already downloaded stay out there.
   or session table. It forwards the session cookie to
   `POST /internal/validate` with a shared `X-Internal-Key` secret, and
   gets back `{valid, user}`. That endpoint fails closed if the key
-  isn't configured.
+  isn't configured. The main backend reuses a "valid" answer for 15
+  seconds (keyed by a hash of the cookie), so a logout, deactivation or
+  single-device sign-out reaches its API up to 15 seconds late; refusals
+  and errors are never reused.
 - **CORS**: explicit origin allowlist, never `*` (browsers reject
   wildcard origins on credentialed requests anyway, so this is also
   simply required, not just safer).
 - **SQLite under load**: the database is opened in WAL mode with a 5s
-  busy timeout and immediate write transactions. Every API request the
-  main backend gets is checked here, and every check writes (it slides
-  the session's idle expiry), so a page load is a burst of concurrent
-  writes; this makes them wait their turn instead of failing with
+  busy timeout and immediate write transactions. A check slides the
+  session's idle expiry, but writes it at most once a minute (and only
+  those two columns), so a page load's burst of checks is mostly reads;
+  the writes that do happen wait their turn instead of failing with
   "database is locked".
 - **One session per account, with a way out**: a login while the account
   is signed in elsewhere is refused (409), saying when that session ends
