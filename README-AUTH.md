@@ -223,6 +223,12 @@ it's how `kma_backend` asks "is this cookie currently valid, and who is
 it?" without sharing this service's database. See
 `main-backend-integration/authguard.go`.
 
+Error messages are English. The frontend shows each one in the app's
+language by looking it up, word for word, in
+`KMA-Frontend/src/i18n/locales/{en,id}/server-errors.json`; a message that
+isn't there shows in English. A new or reworded message needs its line in
+both files.
+
 ## Closing KMA logs you out
 
 Closing the last KMA tab or window (or the browser, or the installed
