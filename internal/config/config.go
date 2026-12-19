@@ -9,11 +9,11 @@ import (
 )
 
 type Config struct {
-	Port               string
-	IsProd             bool
-	DBPath             string
-	CookieDomain       string
-	AllowedOrigins     []string
+	Port           string
+	IsProd         bool
+	DBPath         string
+	CookieDomain   string
+	AllowedOrigins []string
 	// IP/CIDR ranges allowed to set X-Forwarded-For/X-Real-IP and have
 	// Gin's ClientIP() believe them — see main.go's SetTrustedProxies
 	// call. Defaults to Docker's entire default bridge-network pool

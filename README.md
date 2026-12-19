@@ -26,6 +26,12 @@ docker compose up -d --build   # first start
 `go test ./...` runs the tests. Dependencies are checked with
 `GOTOOLCHAIN=go1.25.14 go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...`.
 
+**Checks on every push.** `.github/workflows/ci.yml` runs on GitHub for
+each push to `main` and each pull request: `gofmt` (fails on an
+unformatted file), `go vet ./...` and `go test -race ./...`, with the Go
+version from `go.mod`. The tests never see the real accounts: each one
+makes its own database in a temporary folder.
+
 Backups, restores and keeping it running are in
 [README-AUTH.md](README-AUTH.md#backups). This repository is public:
 never commit `.env` or anything under `auth_db_data/` or

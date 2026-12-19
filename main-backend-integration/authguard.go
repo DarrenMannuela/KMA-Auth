@@ -41,10 +41,11 @@ var authServiceClient = &http.Client{Timeout: 2 * time.Second}
 // on the Gin context (read it back with middleware.CurrentUser(c)).
 //
 // Env vars needed on THIS backend:
-//   AUTH_SERVICE_URL  e.g. http://auth-backend:8001 (use the Docker
-//                     service name — see docker-compose.yaml)
-//   AUTH_INTERNAL_KEY same shared secret as the auth service's
-//                     AUTH_INTERNAL_KEY
+//
+//	AUTH_SERVICE_URL  e.g. http://auth-backend:8001 (use the Docker
+//	                  service name — see docker-compose.yaml)
+//	AUTH_INTERNAL_KEY same shared secret as the auth service's
+//	                  AUTH_INTERNAL_KEY
 func RequireAuth() gin.HandlerFunc {
 	authServiceURL := os.Getenv("AUTH_SERVICE_URL")
 	internalKey := os.Getenv("AUTH_INTERNAL_KEY")

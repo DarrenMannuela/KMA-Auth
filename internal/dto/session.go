@@ -22,9 +22,9 @@ type Session struct {
 	UserAgent string `json:"-"`
 	IP        string `json:"-"`
 
-	CreatedAt    time.Time `json:"-"`
-	LastSeenAt   time.Time `json:"-"`
-	ExpiresAt    time.Time `json:"-"` // absolute ceiling
+	CreatedAt     time.Time `json:"-"`
+	LastSeenAt    time.Time `json:"-"`
+	ExpiresAt     time.Time `json:"-"` // absolute ceiling
 	IdleExpiresAt time.Time `json:"-"` // rolling idle window, refreshed on use
 }
 
