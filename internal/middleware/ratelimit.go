@@ -82,17 +82,18 @@ func RateLimitAuth() gin.HandlerFunc {
 	}
 }
 
-// internalLimiter: 20 requests/second steady state, burst of 40. Much
+// internalLimiter: 100 requests/second steady state, burst of 200. Much
 // more generous than the login limiter on purpose — /internal/validate
 // is called by kma_backend on every authenticated API request it
-// receives, potentially several times per second during normal usage,
-// so this needs headroom for legitimate traffic. It's not meant to
+// receives (every save asks afresh, without its short cache), and
+// several people pasting rows or saving at once all share this one
+// caller's budget, so this needs headroom for legitimate traffic. It's not meant to
 // catch normal load; it's meant to cap how fast /internal/validate can
 // be hammered if AUTH_INTERNAL_KEY is ever leaked or kma_backend is
 // ever compromised — the key itself has no built-in throttling, so
 // without this, a leaked key would let an attacker probe session
 // tokens as fast as the network allows.
-var internalLimiter = newIPLimiter(rate.Every(50*time.Millisecond), 40)
+var internalLimiter = newIPLimiter(rate.Every(10*time.Millisecond), 200)
 
 // RateLimitInternal throttles /internal/* routes by caller IP. Since
 // this endpoint is never exposed to the browser/internet (only reached

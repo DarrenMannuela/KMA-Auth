@@ -47,7 +47,7 @@ func (h *AuthHandler) SetupTOTP(c *gin.Context) {
 		return
 	}
 	if !util.CheckPassword(user.PasswordHash, req.CurrentPassword) {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "current password is incorrect"})
+		c.JSON(http.StatusForbidden, gin.H{"error": "current password is incorrect"})
 		return
 	}
 	if user.TOTPEnabled {
@@ -104,7 +104,7 @@ func (h *AuthHandler) VerifyTOTP(c *gin.Context) {
 		return
 	}
 	if !util.ValidateTOTPCode(secret, req.Code) {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "that code didn't match — check your authenticator app and try again"})
+		c.JSON(http.StatusForbidden, gin.H{"error": "that code didn't match — check your authenticator app and try again"})
 		return
 	}
 
@@ -157,7 +157,7 @@ func (h *AuthHandler) DisableTOTP(c *gin.Context) {
 		return
 	}
 	if !util.CheckPassword(user.PasswordHash, req.CurrentPassword) {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "current password is incorrect"})
+		c.JSON(http.StatusForbidden, gin.H{"error": "current password is incorrect"})
 		return
 	}
 
@@ -236,6 +236,13 @@ func (h *AuthHandler) MFALogin(c *gin.Context) {
 
 	if err := h.DB.Delete(&pending).Error; err != nil {
 		log.Printf("[auth] warning: failed to delete redeemed pending-mfa row %d: %v", pending.ID, err)
+	}
+	if pending.TakeOver {
+		if err := h.DB.Where("user_id = ?", user.ID).Delete(&dto.Session{}).Error; err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "could not sign out the other device"})
+			return
+		}
+		log.Printf("[auth] user %d signed in with 2FA and signed out their other session", user.ID)
 	}
 	clearMFAPendingCookie(c, h.Cfg.IsProd, h.Cfg.CookieDomain)
 

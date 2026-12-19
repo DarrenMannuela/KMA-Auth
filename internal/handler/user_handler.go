@@ -4,10 +4,12 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	netmail "net/mail"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	mw "github.com/DarrenMannuela/KMA-auth/internal/middleware"
 
@@ -26,7 +28,7 @@ import (
 // public /register endpoint.
 
 type createUserRequest struct {
-	Email string `json:"email" binding:"required,email"`
+	Email string `json:"email" binding:"required"`
 	Name  string `json:"name" binding:"required"`
 	Role  string `json:"role"`
 }
@@ -46,6 +48,25 @@ func (h *AuthHandler) CreateUser(c *gin.Context) {
 	var req createUserRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "email and name are required"})
+		return
+	}
+	// Trim before checking, so a pasted " name@example.com " is
+	// accepted and a name of only spaces isn't. Control characters
+	// (line breaks and the like) are dropped from the name: it is put
+	// into the invite email.
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	name := strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, req.Name))
+	if name == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "email and name are required"})
+		return
+	}
+	if addr, err := netmail.ParseAddress(email); err != nil || addr.Address != email {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "enter a valid email address"})
 		return
 	}
 	role := req.Role
@@ -81,8 +102,8 @@ func (h *AuthHandler) CreateUser(c *gin.Context) {
 	// exists in this locked state without ever going through
 	// AcceptInvite, this keeps it correctly marked as not yet usable.
 	user := dto.User{
-		Email:              strings.ToLower(strings.TrimSpace(req.Email)),
-		Name:               req.Name,
+		Email:              email,
+		Name:               name,
 		PasswordHash:       lockedHash,
 		Role:               role,
 		Active:             true,
@@ -186,43 +207,67 @@ func (h *AuthHandler) AcceptInvite(c *gin.Context) {
 		return
 	}
 
-	var user dto.User
-	if err := h.DB.First(&user, invite.UserID).Error; err != nil || !user.Active {
-		// Covers the account being deactivated between invite and
-		// acceptance — same generic message as above rather than
-		// distinguishing "deactivated" from "invalid token", for the
-		// same non-disclosure reasoning.
-		c.JSON(http.StatusBadRequest, gin.H{"error": "this invite link is invalid or has already been used"})
-		return
-	}
-
+	// Hash before taking the write lock: bcrypt is slow on purpose, and
+	// nothing else needs to wait on it.
 	hash, err := util.HashPassword(req.NewPassword)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not set password"})
 		return
 	}
 
+	// Claiming the token, setting the password and clearing any old
+	// sessions happen in one transaction, and the claim is a conditional
+	// write: two people opening the same link at once (a forwarded email,
+	// a double click) can't both get in. The first one to commit marks it
+	// used; the other's UPDATE matches no row and is refused like any
+	// spent link. The checks above only spare the bcrypt for links that
+	// are plainly dead.
+	errInviteSpent := errors.New("invite spent")
+	var user dto.User
 	now := time.Now()
-	err = h.DB.Model(&user).Updates(map[string]interface{}{
-		"password_hash":        hash,
-		"must_change_password": false,
-		"password_changed_at":  now,
-		"failed_attempts":      0,
-		"locked_until":         nil,
-	}).Error
+	err = h.DB.Transaction(func(tx *gorm.DB) error {
+		claim := tx.Model(&dto.InviteToken{}).
+			Where("id = ? AND used_at IS NULL AND expires_at > ?", invite.ID, now).
+			Update("used_at", now)
+		if claim.Error != nil {
+			return claim.Error
+		}
+		if claim.RowsAffected != 1 {
+			return errInviteSpent
+		}
+		// Covers the account being deactivated between invite and
+		// acceptance — same generic message as an invalid token rather
+		// than distinguishing "deactivated" from "invalid token", for the
+		// same non-disclosure reasoning.
+		if err := tx.First(&user, invite.UserID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errInviteSpent
+			}
+			return err
+		}
+		if !user.Active {
+			return errInviteSpent
+		}
+		if err := tx.Model(&user).Updates(map[string]interface{}{
+			"password_hash":        hash,
+			"must_change_password": false,
+			"password_changed_at":  now,
+			"failed_attempts":      0,
+			"locked_until":         nil,
+		}).Error; err != nil {
+			return err
+		}
+		// A fresh password means a fresh start: nothing signed in under
+		// the old (temporary) one should outlive it.
+		return tx.Where("user_id = ?", user.ID).Delete(&dto.Session{}).Error
+	})
+	if errors.Is(err, errInviteSpent) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "this invite link is invalid or has already been used"})
+		return
+	}
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not set password"})
 		return
-	}
-
-	invite.UsedAt = &now
-	if err := h.DB.Save(&invite).Error; err != nil {
-		// The password write above already succeeded — don't fail the
-		// request over this, but do log it: if this save keeps failing,
-		// the token stays "unused" and could in principle be replayed
-		// (it would just re-set the same password again, but it's worth
-		// flagging rather than silently swallowing).
-		log.Printf("[auth] warning: failed to mark invite token %d as used: %v", invite.ID, err)
 	}
 
 	// Straight into a real session — unlike ChangePassword (which
@@ -283,21 +328,21 @@ func (h *AuthHandler) DeactivateUser(c *gin.Context) {
 		return
 	}
 
-	if target.Role == "admin" && target.Active {
-		var otherActiveAdmins int64
-		if err := h.DB.Model(&dto.User{}).
-			Where("role = ? AND active = ? AND id != ?", "admin", true, target.ID).
-			Count(&otherActiveAdmins).Error; err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "could not verify remaining admins"})
-			return
+	// The last-admin check and the write share one transaction (which
+	// takes SQLite's write lock at BEGIN), so two admins deactivating
+	// each other at the same moment can't both pass the check and leave
+	// nobody able to manage accounts.
+	err = h.DB.Transaction(func(tx *gorm.DB) error {
+		if err := refuseLastAdmin(tx, target.ID); err != nil {
+			return err
 		}
-		if otherActiveAdmins == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "cannot deactivate the last remaining admin"})
-			return
-		}
+		return tx.Model(&dto.User{}).Where("id = ?", target.ID).Update("active", false).Error
+	})
+	if errors.Is(err, errLastAdmin) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "cannot deactivate the last remaining admin"})
+		return
 	}
-
-	if err := h.DB.Model(&target).Update("active", false).Error; err != nil {
+	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not deactivate user"})
 		return
 	}
@@ -343,25 +388,16 @@ func (h *AuthHandler) DeleteUser(c *gin.Context) {
 		return
 	}
 
-	if target.Role == "admin" && target.Active {
-		var otherActiveAdmins int64
-		if err := h.DB.Model(&dto.User{}).
-			Where("role = ? AND active = ? AND id != ?", "admin", true, target.ID).
-			Count(&otherActiveAdmins).Error; err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "could not verify remaining admins"})
-			return
-		}
-		if otherActiveAdmins == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "cannot delete the last remaining admin"})
-			return
-		}
-	}
-
 	// No DB-level cascade is declared on these (plain indexed UserID
 	// columns, not GORM associations) — clear them explicitly, in one
 	// transaction with the user row itself, so a failure partway
 	// through doesn't leave orphaned rows pointing at a deleted user.
+	// The last-admin check runs inside the same transaction as the
+	// delete, for the same reason as in DeactivateUser.
 	err = h.DB.Transaction(func(tx *gorm.DB) error {
+		if err := refuseLastAdmin(tx, target.ID); err != nil {
+			return err
+		}
 		if err := tx.Where("user_id = ?", target.ID).Delete(&dto.Session{}).Error; err != nil {
 			return err
 		}
@@ -376,6 +412,10 @@ func (h *AuthHandler) DeleteUser(c *gin.Context) {
 		}
 		return tx.Delete(&target).Error
 	})
+	if errors.Is(err, errLastAdmin) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "cannot delete the last remaining admin"})
+		return
+	}
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not delete user"})
 		return
@@ -410,4 +450,32 @@ func (h *AuthHandler) ReactivateUser(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+// errLastAdmin is refuseLastAdmin's answer when userID is the only
+// active admin left.
+var errLastAdmin = errors.New("last active admin")
+
+// refuseLastAdmin re-reads userID inside tx and returns errLastAdmin if
+// it is an active admin and no other active admin exists. Call it in the
+// same transaction as the write that would remove the admin, so the
+// check and the write can't be interleaved with another admin's.
+func refuseLastAdmin(tx *gorm.DB, userID uint) error {
+	var target dto.User
+	if err := tx.First(&target, userID).Error; err != nil {
+		return err
+	}
+	if target.Role != "admin" || !target.Active {
+		return nil
+	}
+	var others int64
+	if err := tx.Model(&dto.User{}).
+		Where("role = ? AND active = ? AND id != ?", "admin", true, userID).
+		Count(&others).Error; err != nil {
+		return err
+	}
+	if others == 0 {
+		return errLastAdmin
+	}
+	return nil
 }

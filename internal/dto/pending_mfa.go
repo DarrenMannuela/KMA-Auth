@@ -14,6 +14,10 @@ type PendingMFA struct {
 	ID        uint   `gorm:"primaryKey" json:"-"`
 	TokenHash string `gorm:"uniqueIndex;not null" json:"-"`
 	UserID    uint   `gorm:"index;not null" json:"-"`
+	// TakeOver: the person asked to sign their other device out. That
+	// only happens once the code checks out (MFALogin), so a password
+	// alone can't knock anyone off an account with 2FA on.
+	TakeOver bool `gorm:"not null;default:false" json:"-"`
 
 	CreatedAt time.Time `json:"-"`
 	ExpiresAt time.Time `json:"-"`

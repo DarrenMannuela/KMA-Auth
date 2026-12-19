@@ -85,7 +85,9 @@ and copies already downloaded stay out there.
 - **Brute force**: two independent layers — per-account lockout (5
   failed attempts -> 15 min lock, both configurable) stops attacks on
   one account from any IP, and a per-IP token-bucket rate limiter
-  stops one IP from spraying many accounts.
+  stops one IP from spraying many accounts. A wrong password for a
+  deactivated account isn't counted (it's refused anyway), so trying
+  one can't lock it before it's reactivated.
 - **Timing/enumeration**: login always returns the same generic
   "invalid email or password" whether the account doesn't exist, is
   locked, or the password is wrong — and a dummy bcrypt comparison
@@ -99,16 +101,26 @@ and copies already downloaded stay out there.
   from `AUTH_BOOTSTRAP_EMAIL` / `AUTH_BOOTSTRAP_PASSWORD` in `.env` —
   change that password immediately after first login.
 - **Account lifecycle guards**: an admin can't deactivate their own
-  account, and can't deactivate the last remaining active admin —
-  both would leave nobody able to undo the change.
+  account, and can't deactivate or delete the last remaining active
+  admin — both would leave nobody able to undo the change. The
+  last-admin check runs inside the write's transaction, so two admins
+  removing each other at the same moment can't both succeed
+  (`internal/handler/races_test.go`).
+- **Wrong re-auth input is 403, not 401**: a wrong current password on
+  change-password, or a wrong password / code when setting up, verifying
+  or turning off two-factor sign-in, answers `403`. A `401` means "you
+  are signed out" to the frontend, which would have sent the user to the
+  login page for a typo.
 - **Service-to-service auth**: the main backend never sees a password
   or session table. It forwards the session cookie to
   `POST /internal/validate` with a shared `X-Internal-Key` secret, and
   gets back `{valid, user}`. That endpoint fails closed if the key
-  isn't configured. The main backend reuses a "valid" answer for 15
-  seconds (keyed by a hash of the cookie), so a logout, deactivation or
-  single-device sign-out reaches its API up to 15 seconds late; refusals
-  and errors are never reused.
+  isn't configured, and the frontend's nginx answers `404` for
+  `/auth/internal/` so browsers can't reach it at all. The main backend
+  reuses a "valid" answer for 15 seconds (keyed by a hash of the
+  cookie) for reads only; every write asks again, so a logout,
+  deactivation or single-device sign-out stops writes at once. Its
+  rate limit (100 a second, bursts of 200) is sized for that.
 - **CORS**: explicit origin allowlist, never `*` (browsers reject
   wildcard origins on credentialed requests anyway, so this is also
   simply required, not just safer).
@@ -123,7 +135,10 @@ and copies already downloaded stay out there.
   by itself, and the login page offers "Sign out the other device and sign
   in here", which logs in again with `take_over: true`. That needs the
   password, like any login, and is never silent; before it, a phone that
-  died signed in locked its owner out for hours.
+  died signed in locked its owner out for hours. On an account with
+  two-factor sign-in the other session is signed out only after the code
+  is entered (the pending login remembers `take_over`), so the password
+  alone can't kick the owner out.
 - **Housekeeping**: expired sessions, and invite links used or expired
   more than 30 days ago, are deleted at start and every hour
   (`database.PruneExpired`); nothing else ever removed them.
@@ -260,6 +275,14 @@ link (`AUTH_APP_BASE_URL` + `/set-password?token=...`), valid for
 in. Requires `AUTH_SMTP_*` to be configured in `.env` — if it's not,
 `CreateUser` still creates the account but returns an error telling the
 admin the invite email couldn't be sent, so they know to follow up.
+
+The email is trimmed and lowercased and must be a plain address (`400`
+"enter a valid email address"); the name is trimmed and control
+characters are dropped. The invite email is in Indonesian, with the
+English under it. A link works once even if it's opened in two tabs at
+the same moment: claiming the token, setting the password and starting
+the session are one transaction, and the second answers `400` "this
+invite link is invalid or has already been used".
 
 ## Backups
 

@@ -69,8 +69,18 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		return
 	}
 
-	if !user.Active || !util.CheckPassword(user.PasswordHash, req.Password) {
-		h.registerFailedAttempt(&user)
+	if !util.CheckPassword(user.PasswordHash, req.Password) {
+		// Only a wrong password counts toward the lockout. A deactivated
+		// account is refused below with the same message, but its
+		// attempts aren't counted: otherwise someone still trying the old
+		// login would leave it locked when an admin turns it back on.
+		if user.Active {
+			h.registerFailedAttempt(&user)
+		}
+		genericFail()
+		return
+	}
+	if !user.Active {
 		genericFail()
 		return
 	}
@@ -105,13 +115,18 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	var existing dto.Session
 	err = h.DB.Where("user_id = ? AND expires_at > ? AND idle_expires_at > ?", user.ID, now, now).
 		First(&existing).Error
-	if err == nil && req.TakeOver {
+	takeOver := err == nil && req.TakeOver
+	if takeOver && !user.TOTPEnabled {
 		if err := h.DB.Where("user_id = ?", user.ID).Delete(&dto.Session{}).Error; err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "could not sign out the other device"})
 			return
 		}
 		log.Printf("[auth] user %d signed in and signed out their other session", user.ID)
 		err = gorm.ErrRecordNotFound // carry on as if there had been none
+	} else if takeOver {
+		// 2FA on: the other device is signed out only after the code
+		// checks out (MFALogin), not on the password alone.
+		err = gorm.ErrRecordNotFound
 	}
 	if err == nil {
 		// Say when the other session ends by itself, so whoever is locked
@@ -142,7 +157,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	// even on for an account (same non-disclosure reasoning as
 	// genericFail above).
 	if user.TOTPEnabled {
-		if err := h.startPendingMFA(user.ID, c); err != nil {
+		if err := h.startPendingMFA(user.ID, takeOver, c); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "could not start sign-in"})
 			return
 		}
@@ -168,7 +183,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 // for this user are cleared first: only the most recent login attempt
 // should be redeemable, not every half-finished one from however far
 // back within the TTL.
-func (h *AuthHandler) startPendingMFA(userID uint, c *gin.Context) error {
+func (h *AuthHandler) startPendingMFA(userID uint, takeOver bool, c *gin.Context) error {
 	if err := h.DB.Where("user_id = ?", userID).Delete(&dto.PendingMFA{}).Error; err != nil {
 		return err
 	}
@@ -179,6 +194,7 @@ func (h *AuthHandler) startPendingMFA(userID uint, c *gin.Context) error {
 	pending := dto.PendingMFA{
 		TokenHash: util.HashToken(rawToken),
 		UserID:    userID,
+		TakeOver:  takeOver,
 		ExpiresAt: time.Now().Add(mfaPendingTTL),
 	}
 	if err := h.DB.Create(&pending).Error; err != nil {
@@ -324,8 +340,10 @@ func (h *AuthHandler) ChangePassword(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "current_password and new_password are required"})
 		return
 	}
+	// 403, not 401: the session is fine, only what was typed is wrong. The
+	// app reads any 401 as "signed out" and sends the person to /login.
 	if !util.CheckPassword(user.PasswordHash, req.CurrentPassword) {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "current password is incorrect"})
+		c.JSON(http.StatusForbidden, gin.H{"error": "current password is incorrect"})
 		return
 	}
 	if err := util.ValidatePasswordStrength(req.NewPassword); err != nil {
