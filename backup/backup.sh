@@ -30,6 +30,10 @@ BACKUP_PREFIX="${BACKUP_PREFIX:-kma}"
 DB_PATH="/db/${DB_FILENAME}"
 BACKUP_DIR="/backups"
 KEEP="${BACKUP_KEEP:-8}"
+# The second copy keeps more database backups than this folder does:
+# they are small, and a month of them reaches back past a mistake
+# nobody noticed for a while. Photos keep KEEP there too.
+COPY_KEEP="${BACKUP_COPY_KEEP:-30}"
 EVERY_DAYS="${BACKUP_EVERY_DAYS:-7}"
 # Where this stack's uploaded files are mounted; empty when it has none.
 UPLOADS_DIR="${UPLOADS_DIR:-}"
@@ -89,8 +93,8 @@ fi
 # age would delete every older backup at once after the stack had been
 # down for a while, leaving only the newest, which is the one most likely
 # to hold whatever went wrong.
-prune() { # directory, file pattern
-  find "$1" -maxdepth 1 -name "$2" | sort -r | tail -n "+$((KEEP + 1))" | while read -r old; do
+prune() { # directory, file pattern, how many to keep (default KEEP)
+  find "$1" -maxdepth 1 -name "$2" | sort -r | tail -n "+$((${3:-$KEEP} + 1))" | while read -r old; do
     rm -f "$old"
     log "removed old $(basename "$old")"
   done
@@ -105,7 +109,7 @@ if [ -n "${BACKUP_COPY:-}" ] && [ -d /backups-copy ]; then
   if [ -n "$UPLOADS_DIR" ] && [ -d "$UPLOADS_DIR" ]; then
     cp "$photos" /backups-copy/
   fi
-  prune /backups-copy "${BACKUP_PREFIX}-[0-9]*.sqlite.gz"
+  prune /backups-copy "${BACKUP_PREFIX}-[0-9]*.sqlite.gz" "$COPY_KEEP"
   prune /backups-copy "${BACKUP_PREFIX}-uploads-[0-9]*.tar.gz"
   log "copied to the second backup folder"
 fi

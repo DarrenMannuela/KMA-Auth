@@ -306,14 +306,21 @@ two copies, and the crontab and Dockerfile, the same):
   docker compose up -d --force-recreate auth-backup
   ```
 - `BACKUP_COPY_DIR` in `.env` copies every backup to a second folder too
-  (an external drive or a synced folder). These files hold every user's
-  password hash: choose a folder only you can open.
+  (an external drive or a synced folder), keeping the newest 30 there
+  (`BACKUP_COPY_KEEP`; each is a few KB). These files hold every user's
+  password hash: choose a folder only you can open. On this Mac it's
+  iCloud Drive since 22 Dec 2026 (**iCloud Drive → KMA-Backups →
+  kma-auth** in Finder), so a lost or broken Mac doesn't take the
+  accounts with it. Don't share that iCloud folder with anyone. Before
+  that it was `~/Desktop/KMA-Backups/kma-auth`, on the same disk; that
+  folder is no longer updated.
   ```bash
-  mkdir -p ~/Desktop/KMA-Backups/kma-auth   # or wherever the second copy should live
-  echo "BACKUP_COPY_DIR=$HOME/Desktop/KMA-Backups/kma-auth" >> .env
+  copy="$HOME/Library/Mobile Documents/com~apple~CloudDocs/KMA-Backups/kma-auth"   # or an external drive
+  mkdir -p "$copy"
+  echo "BACKUP_COPY_DIR=$copy" >> .env        # no quotes, though the path has a space
   docker compose up -d --force-recreate auth-backup
   docker exec kma_auth_backup sh /backup.sh   # take one now and confirm it copied
-  ls ~/Desktop/KMA-Backups/kma-auth
+  ../KMA/backup/check.sh "$PWD/$(ls -1t auth_backups/auth-*.sqlite.gz | head -1)"   # "Second copy  same file"
   ```
   For Google Drive instead of a plain folder: install Google Drive for
   desktop, sign in, and set the folder you'll use to **"Mirror

@@ -104,6 +104,9 @@ services:
       # Override BACKUP_EVERY_DAYS in .env for a tighter cadence than the
       # default weekly.
       BACKUP_KEEP: "8"
+      # Database backups kept in the second copy (BACKUP_COPY_DIR): a
+      # month of daily ones, a few MB at most.
+      BACKUP_COPY_KEEP: "30"
       BACKUP_EVERY_DAYS: ${BACKUP_EVERY_DAYS:-7}
       BACKUP_COPY: ${BACKUP_COPY_DIR:+on}
     # backup.sh is invoked via `sh backup.sh` rather than executed
