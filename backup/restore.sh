@@ -42,6 +42,12 @@ if [ "$answer" != "yes" ]; then
   exit 1
 fi
 
+# On a server, the watchdog (server/kma-watchdog.sh in KMA) leaves things
+# alone while this file is next to the stack folders, so it can't start
+# the service again halfway through the swap.
+pause="../.kma-maintenance"
+touch "$pause" 2>/dev/null || true
+trap 'rm -f "$tmp" "$pause"' EXIT
 docker compose stop "$SERVICE"
 aside="auth_db_data/before-restore-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$aside"

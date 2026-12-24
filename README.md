@@ -6,7 +6,7 @@ sessions, and user accounts, and nothing else. Runs alongside the main
 the same shared `kma_network`.
 
 ```
-cp .env.example .env    # fill in real secrets, especially AUTH_INTERNAL_KEY
+cp .env.example .env    # fill in real secrets: AUTH_INTERNAL_KEY, AUTH_TOTP_ENCRYPTION_KEY
 go mod tidy
 go run .
 ```
@@ -31,6 +31,16 @@ each push to `main` and each pull request: `gofmt` (fails on an
 unformatted file), `go vet ./...` and `go test -race ./...`, with the Go
 version from `go.mod`. The tests never see the real accounts: each one
 makes its own database in a temporary folder.
+
+`AUTH_TOTP_ENCRYPTION_KEY` (64 hex characters, `openssl rand -hex 32`)
+encrypts each account's two-factor secret; without it two-factor setup
+refuses every request. It belongs with the database: a moved or restored
+`auth.sqlite` needs the same key, or every authenticator code stops
+working. It used to be missing from `.env.example`.
+
+**On a server of its own**, KMA's `server/setup.sh` writes this `.env`
+(fresh secrets, or the Mac's own for a move) and starts this stack after
+KMA's; see KMA's README, "Running on a server of its own".
 
 Backups, restores and keeping it running are in
 [README-AUTH.md](README-AUTH.md#backups). This repository is public:

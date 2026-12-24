@@ -47,7 +47,10 @@ if [ "${1:-}" = "due" ] &&
   exit 0 # a recent enough backup exists
 fi
 
-if [ ! -f "$DB_PATH" ]; then
+# Empty too: on a fresh install the backup container starts while the
+# database is still the empty file the sqlite container made, and that
+# used to be logged as a failed backup (and kept as a .bad file).
+if [ ! -s "$DB_PATH" ]; then
   log "no database at $DB_PATH yet, nothing to back up"
   exit 0
 fi
